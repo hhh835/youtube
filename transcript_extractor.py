@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 
+from typing import Optional
 from youtube_transcript_api import YouTubeTranscriptApi
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 AUDIO_TMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio_tmp")
 
 
-def _get_youtube_captions(video_id: str) -> str | None:
+def _get_youtube_captions(video_id: str) -> Optional[str]:
     """Try to get captions from YouTube. Returns None if unavailable."""
     try:
         ytt = YouTubeTranscriptApi()
@@ -60,6 +61,18 @@ def _transcribe_with_whisper(video_id: str) -> str:
             }],
             "quiet": True,
             "no_warnings": True,
+            "nocheckcertificate": True,
+            "ignoreerrors": False,
+            "logtostderr": False,
+            "user_agent": "com.google.android.youtube/19.29.37 (Linux; U; Android 14; en_US; Pixel 8 Pro) gzip",
+            "referer": "https://www.youtube.com/",
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["android"],
+                    "skip": ["dash", "hls"],
+                }
+            },
+            "ffmpeg_location": "/opt/homebrew/bin/",
         }
         url = f"https://www.youtube.com/watch?v={video_id}"
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:

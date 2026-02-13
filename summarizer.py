@@ -260,15 +260,43 @@ Check for:
 If you find issues, output a corrected version of the FULL summary with the \
 fixes applied. Mark each correction with [CORRECTED] inline.
 
-If the summary is accurate and comprehensive, output it unchanged with a note \
-at the top: "✓ Verified — no corrections needed."
+If the summary is accurate and comprehensive, YOU MUST STILL OUTPUT THE ENTIRE \
+SUMMARY TEXT UNCHANGED. Start with a note at the top: "✓ Verified — no corrections needed." \
+followed by the full, original summary content. Do NOT just output the note alone.
 """
 
 # ── LLM call wrappers ───────────────────────────────────────────────────────
 
 
 def _llm_call(system_prompt: str, user_message: str) -> str:
-    """Generic LLM call using the configured provider."""
+    """Generic LLM call using the configured provider, with retry on transient errors."""
+    import time as _time
+
+    max_retries = 3
+    base_delay = 5  # seconds
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            return _llm_call_inner(system_prompt, user_message)
+        except Exception as e:
+            err_str = str(e)
+            is_retryable = any(code in err_str for code in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"))
+            if is_retryable and attempt < max_retries:
+                delay = base_delay * (3 ** (attempt - 1))  # 5s, 15s, 45s
+                logger.warning(
+                    "LLM call failed (attempt %d/%d): %s — retrying in %ds...",
+                    attempt, max_retries, err_str[:120], delay,
+                )
+                _time.sleep(delay)
+            else:
+                raise
+
+    # Should not reach here, but just in case
+    return _llm_call_inner(system_prompt, user_message)
+
+
+def _llm_call_inner(system_prompt: str, user_message: str) -> str:
+    """Actual LLM call implementation."""
     provider = config.LLM_PROVIDER
 
     if provider == "gemini":
@@ -309,6 +337,7 @@ def _llm_call(system_prompt: str, user_message: str) -> str:
             messages=[{"role": "user", "content": user_message}],
         )
         return response.content[0].text
+
 
 
 # ── Agent pipeline ───────────────────────────────────────────────────────────
@@ -416,8 +445,17 @@ def summarize(video_title: str, transcript: str) -> dict[str, str]:
 
         # Step 4: Verify (optional)
         if config.VERIFY_SUMMARY:
-            summary = _verify(transcript, summary)
-            logger.info("Verified %s summary (%d chars)", lang, len(summary))
+            verified_summary = _verify(transcript, summary)
+            # Safety check: If verified summary is too short (likely just metadata), 
+            # keep the original summary instead.
+            if len(verified_summary) > (len(summary) * 0.5):
+                summary = verified_summary
+                logger.info("Verified %s summary (%d chars)", lang, len(summary))
+            else:
+                logger.warning(
+                    "Verification returned suspiciously short result for %s. Falling back to original.", 
+                    lang
+                )
 
         summaries[lang] = summary
 

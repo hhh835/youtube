@@ -199,3 +199,17 @@ Each video goes through 2-3 LLM calls (classify + summarize, optionally + verify
 
 - **YouTube Data API**: Free tier (10,000 units/day, each poll ~4 units/channel)
 - **Email**: Free via Gmail SMTP
+
+## Fork Improvements
+
+This fork includes the following enhancements over the [original project](https://github.com/SunFish98/Aysea-AutoYoutubeSummaryEmailAgent):
+
+- **Retry logic for transient API errors** — Automatically retries on `503 UNAVAILABLE` and `429 RESOURCE_EXHAUSTED` with exponential backoff (3 attempts)
+- **Improved Whisper fallback** — Uses YouTube Android client spoofing to bypass `403 Forbidden` download errors for videos without captions
+- **Explicit FFmpeg path** — Ensures `ffmpeg` is found in cron/background environments where PATH is limited
+- **Python 3.9 compatibility** — Replaced `str | None` type hints with `Optional[str]` for broader compatibility
+- **Improved verification prompt** — Fixed an issue where `VERIFY_SUMMARY=true` could return an empty summary instead of the full verified text, with a safety fallback
+
+## Credits
+
+This project is forked from [Aysea-AutoYoutubeSummaryEmailAgent](https://github.com/SunFish98/Aysea-AutoYoutubeSummaryEmailAgent) by [SunFish98](https://github.com/SunFish98). Thank you for the excellent foundation!
