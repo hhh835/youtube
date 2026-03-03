@@ -36,7 +36,7 @@ YOUTUBE_CHANNELS: list[str] = [
 ]
 
 # ── LLM Provider ────────────────────────────────────────
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").lower()
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()
 
 if LLM_PROVIDER == "gemini":
     GEMINI_API_KEY = _require_for_provider("GEMINI_API_KEY", "gemini")
@@ -47,17 +47,24 @@ elif LLM_PROVIDER == "openai":
 elif LLM_PROVIDER == "anthropic":
     ANTHROPIC_API_KEY = _require_for_provider("ANTHROPIC_API_KEY", "anthropic")
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5-20250929")
+elif LLM_PROVIDER == "zhipu":
+    ZHIPU_API_KEY = _require_for_provider("ZHIPU_API_KEY", "zhipu")
+    ZHIPU_MODEL = os.getenv("ZHIPU_MODEL", "glm-4")
+elif LLM_PROVIDER == "ollama":
+    OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
+    os.environ.setdefault("OLLAMA_API_KEY", "ollama-local")
 else:
     raise RuntimeError(
         f"Unknown LLM_PROVIDER: '{LLM_PROVIDER}'. "
-        "Choose from: gemini, openai, anthropic"
+        "Choose from: gemini, openai, anthropic, zhipu, ollama"
     )
 
 # ── Summary Languages ────────────────────────────────────
 _raw_langs = os.getenv("SUMMARY_LANGUAGES", "English")
 SUMMARY_LANGUAGES: list[str] = [
     lang.strip() for lang in _raw_langs.split(",") if lang.strip()
-][:2]  # max 2 languages
+][:2]
 
 # ── Verification ─────────────────────────────────────────
 VERIFY_SUMMARY = os.getenv("VERIFY_SUMMARY", "false").lower() in ("true", "1", "yes")

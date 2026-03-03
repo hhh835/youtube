@@ -338,6 +338,40 @@ def _llm_call_inner(system_prompt: str, user_message: str) -> str:
         )
         return response.content[0].text
 
+    elif provider == "zhipu":
+        from openai import OpenAI
+
+        client = OpenAI(
+            api_key=config.ZHIPU_API_KEY,
+            base_url="https://open.bigmodel.cn/api/paas/v4"
+        )
+        response = client.chat.completions.create(
+            model=config.ZHIPU_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message},
+            ],
+        )
+        return response.choices[0].message.content
+
+    elif provider == "ollama":
+        import openai as ollama_client
+
+        client = ollama_client.OpenAI(
+            base_url=config.OLLAMA_BASE_URL,
+            api_key="ollama-local",
+        )
+        response = client.chat.completions.create(
+            model=config.OLLAMA_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message},
+            ],
+        )
+        content = response.choices[0].message.content
+        if content is None:
+            raise RuntimeError("Ollama returned empty response")
+        return content
 
 
 # ── Agent pipeline ───────────────────────────────────────────────────────────
@@ -349,114 +383,5 @@ def _classify(title: str, transcript: str) -> dict:
     words = transcript.split()
     preview = " ".join(words[:500])
 
-    user_msg = f"Video title: {title}\n\nTranscript preview:\n{preview}"
-
-    logger.info("Step 1: Classifying content type...")
-    raw = _llm_call(CLASSIFY_PROMPT, user_msg)
-
-    # Parse JSON from response (handle markdown code blocks)
-    raw = raw.strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
-
-    try:
-        result = json.loads(raw)
-    except json.JSONDecodeError:
-        logger.warning("Classification parse failed, defaulting to 'general'")
-        result = {
-            "content_type": "general",
-            "topics": [],
-            "description": title,
-        }
-
-    logger.info(
-        "Classified as: %s (topics: %s)",
-        result.get("content_type", "general"),
-        ", ".join(result.get("topics", [])),
-    )
-    return result
-
-
-def _get_summary_prompt(classification: dict) -> str:
-    """Step 2: Select the right prompt based on content type."""
-    content_type = classification.get("content_type", "general")
-    prompt = PROMPT_TEMPLATES.get(content_type, GENERAL_PROMPT)
-    logger.info("Step 2: Using '%s' prompt template", content_type)
-    return prompt
-
-
-def _add_language(prompt: str, language: str) -> str:
-    """Add language instruction to a prompt."""
-    return (
-        prompt
-        + f"\n\nIMPORTANT: Write the ENTIRE summary in {language}. "
-        f"Keep proper nouns, tickers, and technical terms in their original form "
-        f"but write all analysis, headings, and descriptions in {language}."
-    )
-
-
-def _add_transcript_context(prompt: str) -> str:
-    """Add speech-to-text awareness to all prompts."""
-    return (
-        prompt
-        + "\n\nNote: This transcript may come from speech-to-text and contain "
-        "errors. Infer correct names and terms from context. If you are unsure "
-        "about a specific name, number, or term, mark it with [?]."
-    )
-
-
-def _verify(transcript: str, summary: str) -> str:
-    """Step 4: Verify summary accuracy against transcript."""
-    user_msg = (
-        f"TRANSCRIPT:\n{transcript}\n\n"
-        f"SUMMARY TO VERIFY:\n{summary}"
-    )
-    logger.info("Step 4: Verifying summary accuracy...")
-    return _llm_call(VERIFY_PROMPT, user_msg)
-
-
-def summarize(video_title: str, transcript: str) -> dict[str, str]:
-    """Agent-based summarization pipeline. Returns {language: summary}."""
-    provider = config.LLM_PROVIDER
-
-    # Step 1: Classify
-    classification = _classify(video_title, transcript)
-
-    # Step 2: Get the right prompt
-    base_prompt = _get_summary_prompt(classification)
-    base_prompt = _add_transcript_context(base_prompt)
-
-    user_message = (
-        f"Video title: {video_title}\n\n"
-        f"Transcript:\n{transcript}"
-    )
-
-    summaries = {}
-
-    for lang in config.SUMMARY_LANGUAGES:
-        # Step 3: Summarize
-        prompt = _add_language(base_prompt, lang)
-        logger.info(
-            "Step 3: Summarizing in %s via %s (%d chars)",
-            lang, provider, len(transcript),
-        )
-        summary = _llm_call(prompt, user_message)
-        logger.info("Received %s summary (%d chars)", lang, len(summary))
-
-        # Step 4: Verify (optional)
-        if config.VERIFY_SUMMARY:
-            verified_summary = _verify(transcript, summary)
-            # Safety check: If verified summary is too short (likely just metadata), 
-            # keep the original summary instead.
-            if len(verified_summary) > (len(summary) * 0.5):
-                summary = verified_summary
-                logger.info("Verified %s summary (%d chars)", lang, len(summary))
-            else:
-                logger.warning(
-                    "Verification returned suspiciously short result for %s. Falling back to original.", 
-                    lang
-                )
-
-        summaries[lang] = summary
-
-    return summaries
+    user_msg = f"Video title: 
+...(truncated)...
