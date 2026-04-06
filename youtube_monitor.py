@@ -1,7 +1,9 @@
-"""Monitor YouTube channels for new video uploads (Requests version)."""
+"""Monitor YouTube channels for new video uploads."""
 
 import logging
 import os
+import time
+
 import requests
 
 import config
@@ -9,96 +11,143 @@ from history import get_processed_ids, mark_seen
 
 logger = logging.getLogger(__name__)
 
-# 强制走 Clash HTTP 代理
-PROXIES = {
-    "http": "http://127.0.0.1:7890",
-    "https": "http://127.0.0.1:7890",
-}
+YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 
 
-def _resolve_channel_id(handle: str) -> str:
-    url = "https://www.googleapis.com/youtube/v3/search"
+def _yt_get(path: str, params: dict, label: str, max_attempts: int = 3) -> dict:
+    """Call YouTube Data API with retry for transient network failures."""
+    query = dict(params)
+    query["key"] = config.YOUTUBE_API_KEY
 
-    params = {
-        "part": "snippet",
-        "q": f"@{handle}",
-        "type": "channel",
-        "maxResults": 1,
-        "key": config.YOUTUBE_API_KEY,
-    }
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = requests.get(f"{YOUTUBE_API_BASE}/{path}", params=query, timeout=20)
+            # 4xx (like bad key/quota) should fail fast without retry loops.
+            if 400 <= resp.status_code < 500:
+                raise RuntimeError(f"{label} failed: HTTP {resp.status_code} {resp.text[:200]}")
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as e:
+            if attempt >= max_attempts:
+                raise RuntimeError(f"{label} failed after {max_attempts} attempts: {e}") from e
+            delay = 2 ** (attempt - 1)
+            logger.warning("%s failed (%s). retrying in %ss...", label, str(e)[:120], delay)
+            time.sleep(delay)
 
-    resp = requests.get(url, params=params, proxies=PROXIES, timeout=20)
-    resp.raise_for_status()
-    data = resp.json()
 
-    items = data.get("items", [])
-    if not items:
+def _get_channel_content_details(handle: str) -> dict:
+    """Get channel details by handle. Fallback to search when needed."""
+    # Fast path: direct handle lookup
+    direct = _yt_get(
+        "channels",
+        {
+            "part": "contentDetails,snippet",
+            "forHandle": handle,
+            "maxResults": 1,
+        },
+        f"resolve channel @{handle} via forHandle",
+    )
+    items = direct.get("items", [])
+    if items:
+        item = items[0]
+        logger.info("Resolved @%s -> %s", handle, item.get("id", "unknown"))
+        return item
+
+    # Fallback: search by @handle then query channel details by ID
+    search = _yt_get(
+        "search",
+        {
+            "part": "snippet",
+            "q": f"@{handle}",
+            "type": "channel",
+            "maxResults": 1,
+        },
+        f"resolve channel @{handle} via search",
+    )
+    s_items = search.get("items", [])
+    if not s_items:
         raise RuntimeError(f"Could not find channel for handle @{handle}")
 
-    channel_id = items[0]["snippet"]["channelId"]
+    channel_id = s_items[0]["snippet"]["channelId"]
+    details = _yt_get(
+        "channels",
+        {
+            "part": "contentDetails,snippet",
+            "id": channel_id,
+            "maxResults": 1,
+        },
+        f"get channel details @{handle}",
+    )
+    c_items = details.get("items", [])
+    if not c_items:
+        raise RuntimeError(f"Could not load channel details for @{handle}")
+
     logger.info("Resolved @%s -> %s", handle, channel_id)
-    return channel_id
+    return c_items[0]
 
 
-def _get_uploads_playlist(channel_id: str) -> str:
-    url = "https://www.googleapis.com/youtube/v3/channels"
+def _get_new_videos_for_channel(handle: str, processed: set[str]) -> list[dict]:
+    """Fetch new (unprocessed) videos from a single channel."""
+    channel = _get_channel_content_details(handle)
+    uploads_playlist = channel["contentDetails"]["relatedPlaylists"]["uploads"]
 
-    params = {
-        "part": "contentDetails",
-        "id": channel_id,
-        "key": config.YOUTUBE_API_KEY,
-    }
+    pl_resp = _yt_get(
+        "playlistItems",
+        {
+            "part": "snippet",
+            "playlistId": uploads_playlist,
+            "maxResults": 1,
+        },
+        f"get latest upload @{handle}",
+    )
 
-    resp = requests.get(url, params=params, proxies=PROXIES, timeout=20)
-    resp.raise_for_status()
-    data = resp.json()
+    new_videos = []
+    for item in pl_resp.get("items", []):
+        snippet = item["snippet"]
+        vid_id = snippet["resourceId"]["videoId"]
+        if vid_id in processed:
+            continue
+        new_videos.append({
+            "video_id": vid_id,
+            "title": snippet["title"],
+            "published_at": snippet["publishedAt"],
+            "description": snippet.get("description", ""),
+            "channel": handle,
+        })
 
-    return data["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
-
-
-def _get_latest_video(playlist_id: str):
-    url = "https://www.googleapis.com/youtube/v3/playlistItems"
-
-    params = {
-        "part": "snippet",
-        "playlistId": playlist_id,
-        "maxResults": 1,
-        "key": config.YOUTUBE_API_KEY,
-    }
-
-    resp = requests.get(url, params=params, proxies=PROXIES, timeout=20)
-    resp.raise_for_status()
-    data = resp.json()
-
-    return data.get("items", [])
+    return new_videos
 
 
 def initialize() -> None:
+    """First-run setup: mark latest existing videos as processed."""
     if os.path.exists(config.PROCESSED_VIDEOS_FILE):
         return
 
     logger.info("First run detected — marking existing videos as seen...")
-
     for handle in config.YOUTUBE_CHANNELS:
         try:
-            channel_id = _resolve_channel_id(handle)
-            uploads_playlist = _get_uploads_playlist(channel_id)
-            items = _get_latest_video(uploads_playlist)
+            channel = _get_channel_content_details(handle)
+            uploads_playlist = channel["contentDetails"]["relatedPlaylists"]["uploads"]
+            pl_resp = _yt_get(
+                "playlistItems",
+                {
+                    "part": "snippet",
+                    "playlistId": uploads_playlist,
+                    "maxResults": 1,
+                },
+                f"init latest upload @{handle}",
+            )
+            for item in pl_resp.get("items", []):
+                mark_seen(item["snippet"]["resourceId"]["videoId"])
+            logger.info("@%s: marked %d existing video(s) as seen", handle, len(pl_resp.get("items", [])))
+        except Exception as e:
+            logger.warning("Error initializing channel @%s: %s", handle, str(e)[:180])
 
-            for item in items:
-                vid_id = item["snippet"]["resourceId"]["videoId"]
-                mark_seen(vid_id)
-
-            logger.info("@%s: marked %d existing video(s) as seen",
-                        handle, len(items))
-
-        except Exception:
-            logger.exception("Error initializing channel @%s", handle)
-
-    logger.info("Initialization complete.")
+    logger.info("Initialization complete. Will only process new uploads from now on.")
 
 
 def get_new_videos() -> list[dict]:
+    """Return new (unprocessed) videos from all configured channels."""
     initialize()
 
     processed = get_processed_ids()
@@ -106,31 +155,11 @@ def get_new_videos() -> list[dict]:
 
     for handle in config.YOUTUBE_CHANNELS:
         try:
-            channel_id = _resolve_channel_id(handle)
-            uploads_playlist = _get_uploads_playlist(channel_id)
-            items = _get_latest_video(uploads_playlist)
+            videos = _get_new_videos_for_channel(handle, processed)
+            all_new.extend(videos)
+            logger.info("@%s: %d new video(s)", handle, len(videos))
+        except Exception as e:
+            logger.warning("Error checking channel @%s: %s", handle, str(e)[:180])
 
-            for item in items:
-                snippet = item["snippet"]
-                vid_id = snippet["resourceId"]["videoId"]
-
-                if vid_id in processed:
-                    continue
-
-                all_new.append({
-                    "video_id": vid_id,
-                    "title": snippet["title"],
-                    "published_at": snippet["publishedAt"],
-                    "description": snippet.get("description", ""),
-                    "channel": handle,
-                })
-
-            logger.info("@%s: %d new video(s)", handle, len(all_new))
-
-        except Exception:
-            logger.exception("Error checking channel @%s", handle)
-
-    logger.info("Total: %d new video(s) across %d channel(s)",
-                len(all_new), len(config.YOUTUBE_CHANNELS))
-
+    logger.info("Total: %d new video(s) across %d channel(s)", len(all_new), len(config.YOUTUBE_CHANNELS))
     return all_new

@@ -20,7 +20,7 @@ import sys
 
 import config
 from youtube_monitor import get_new_videos
-from transcript_extractor import get_transcript
+from transcript_extractor import get_transcript_bundle
 from summarizer import summarize
 from emailer import send_summary_email
 from history import (
@@ -66,21 +66,22 @@ def process_video(video: dict) -> bool:
     logger.info("Processing: %s (%s) from @%s", title, vid_id, channel)
 
     try:
-        transcript = get_transcript(vid_id)
+        transcript_bundle = get_transcript_bundle(vid_id)
     except RuntimeError as e:
         logger.warning("Skipping %s — %s", vid_id, e)
         mark_failed(vid_id, title, channel, str(e))
         return False
 
     try:
-        summaries = summarize(title, transcript)
+        analysis_transcript = transcript_bundle.original_text or transcript_bundle.preferred_text
+        summaries = summarize(title, analysis_transcript)
     except Exception as e:
         logger.error("Summarization failed for %s: %s", vid_id, e)
         mark_failed(vid_id, title, channel, str(e))
         return False
 
     try:
-        send_summary_email(title, vid_id, summaries, channel)
+        send_summary_email(title, vid_id, summaries, channel, transcript_bundle)
     except Exception as e:
         logger.error("Email failed for %s: %s", vid_id, e)
         mark_failed(vid_id, title, channel, f"email: {e}")
@@ -221,3 +222,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
